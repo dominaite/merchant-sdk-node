@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 (unreleased)
+
+### Added
+
+- Register payments (terminal payments): `createTerminalPayment()`, `getTerminalPayment()` and
+  `waitForTerminalPayment()`. They need a register key with the `terminal-payments` scope.
+  `waitForTerminalPayment()` reads with the 25 second long poll until the status is final, and
+  resolves on every final status, `unknown` included. `unknown` means the card may be charged:
+  do not charge again, read the payment again later. An answer with no `status` throws `ApiError`.
+- `TERMINAL_PAYMENT_STATUSES`, `TERMINAL_PAYMENT_FINAL_STATUSES`, `TERMINAL_PAYMENT_ERROR_CODES`,
+  `TerminalPaymentError` and the matching `ErrorCodes` entries. The statuses are separate from the
+  checkout statuses. Do not use `isPaid()` or `isTerminal()` for a terminal payment (`cancelled`
+  is in both lists): use `TERMINAL_PAYMENT_FINAL_STATUSES`.
+- `data.terminalPayment` on the `payment.succeeded` and `payment.failed` webhook data.
+- A 403 `TERMINAL_PAYMENTS_NOT_ENABLED` is an `AuthenticationError` with a message that says where
+  to switch terminal payments on.
+
 ## 0.7.0
 
 ### Breaking

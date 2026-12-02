@@ -14,11 +14,15 @@ import {
   STOREFRONT_ERROR_CODES,
   StorefrontError,
   type StorefrontErrorCode,
+  TERMINAL_PAYMENT_ERROR_CODES,
+  TerminalPaymentError,
+  type TerminalPaymentErrorCode,
   TransportError,
   withRequestId,
 } from './errors.js'
 import { countCodePoints, MAX_FIELD_CODE_POINTS, normalizeIdempotencyKey } from './idempotency.js'
 import { signRequest } from './signing.js'
+import { TERMINAL_PAYMENT_FINAL_STATUSES } from './types.js'
 import type {
   Agreement,
   ChargePaymentMethodParams,
@@ -29,8 +33,10 @@ import type {
   CreatedWebhookEndpoint,
   CreatePlanParams,
   CreateRefundParams,
+  CreateTerminalPaymentParams,
   CreateWebhookEndpointParams,
   DominaiteClientOptions,
+  GetTerminalPaymentOptions,
   IntegrationContract,
   ListTransactionsParams,
   PaymentMethodCharge,
@@ -40,9 +46,11 @@ import type {
   RefundList,
   RetryOptions,
   StoredPaymentMethod,
+  TerminalPayment,
   Transaction,
   TransactionPage,
   UpdatePlanParams,
+  WaitForTerminalPaymentOptions,
   WebhookEndpoint,
 } from './types.js'
 
@@ -61,6 +69,17 @@ const PLANS_PATH = '/merchant-api/plans'
 const AGREEMENTS_PATH = '/merchant-api/agreements'
 const WEBHOOKS_PATH = '/merchant-api/webhooks'
 const TRANSACTIONS_PATH = '/merchant-api/transactions'
+const TERMINAL_PAYMENTS_PATH = '/merchant-api/terminal-payments'
+/** The longest hold the read accepts: waitSeconds above this is a validation error. */
+const TERMINAL_PAYMENT_MAX_WAIT_SECONDS = 25
+/** A long poll gets this much time on top of its wait, so the default timeout never cuts it. */
+const LONG_POLL_MARGIN_MS = 10_000
+/** The default overall limit of waitForTerminalPayment: 90 s to claim, 300 s for the result, and a margin. */
+const DEFAULT_TERMINAL_PAYMENT_WAIT_MS = 400_000
+/** A poll that came back sooner than this without a final status is followed by a short pause. */
+const TERMINAL_PAYMENT_MIN_POLL_MS = 1_000
+const TERMINAL_PAYMENT_TID_MAX_CODE_POINTS = 50
+const TERMINAL_PAYMENT_REFERENCE_MAX_CODE_POINTS = 64
 const DEFAULT_TIMEOUT_MS = 45_000 // serverless cold starts hit 10+s on dev; 15s was a coin flip
 const SDK_VERSION = '0.7.0'
 /** The API takes an ISO 4217 code in uppercase and answers 400 INVALID_FORMAT to anything else. */
@@ -510,7 +529,10 @@ export class DominaiteClient {
    * payment.refunded webhook. A refund that fails sends no webhook, so poll getRefund() if
    * you need to know about failures.
    *
-   * transactionId is the id the checkout session or the charge returned. Omit
+   * transactionId is the id the checkout session or the charge returned (payments key), or,
+   * with a terminal key, the `transaction.id` of a terminal payment you started with
+   * createTerminalPayment(). Each key sees only its own kind: the other kind answers 404
+   * PAYMENT_NOT_FOUND, and so does a terminal sale until its read shows `transaction`. Omit
    * params.amount to refund everything still refundable; otherwise it is MINOR units of
    * the payment's currency (use toMinorUnits()). The refund is signed and carries the
    * Idempotency-Key you pass (required; derive it from your return or credit note), so
@@ -520,7 +542,8 @@ export class DominaiteClient {
    * Throws RefundError when the gateway answered with a code: PAYMENT_NOT_FOUND (404),
    * PAYMENT_NOT_REFUNDABLE or REFUND_AMOUNT_EXCEEDED (422, nothing queued, the key is not
    * burnt), IDEMPOTENCY_KEY_REUSED (422), DUPLICATE_REQUEST (409, retryable with the same
-   * key), IDEMPOTENCY_KEY_REQUIRED (400). Otherwise AuthenticationError, RateLimitError,
+   * key), IDEMPOTENCY_KEY_REQUIRED (400). Otherwise AuthenticationError (403 INSUFFICIENT_SCOPE for a
+   * key that can call no refund route, such as a reporting key), RateLimitError,
    * ApiError, or TransportError (network or 5xx, nothing queued on a 500 - retry with the
    * same key).
    */
@@ -538,8 +561,9 @@ export class DominaiteClient {
    *
    * Throws RefundError: REFUND_NOT_FOUND (404, retryable) right after createRefund() means
    * the refund is not picked up yet, so poll again for up to 60 seconds; PAYMENT_NOT_FOUND
-   * (404) for a payment that is not yours. Otherwise AuthenticationError, RateLimitError,
-   * ApiError or TransportError.
+   * (404) for no payment of the kind your key refunds. Otherwise AuthenticationError (403
+   * INSUFFICIENT_SCOPE for a key that can call no refund route, such as a reporting key),
+   * RateLimitError, ApiError or TransportError.
    */
   async getRefund(transactionId: string, refundId: string): Promise<Refund> {
     const id = normalizeTransactionId(transactionId)
@@ -555,8 +579,9 @@ export class DominaiteClient {
    * the dashboard's included, and refundableAmount is what a new refund could take right
    * now. A payment without refunds resolves with an empty list.
    *
-   * Throws RefundError PAYMENT_NOT_FOUND (404) for a payment that is not yours. Otherwise
-   * AuthenticationError, RateLimitError, ApiError or TransportError.
+   * Throws RefundError PAYMENT_NOT_FOUND (404) for no payment of the kind your key refunds.
+   * Otherwise AuthenticationError (403 INSUFFICIENT_SCOPE for a key that can call no refund
+   * route, such as a reporting key), RateLimitError, ApiError or TransportError.
    */
   async listRefunds(transactionId: string): Promise<RefundList> {
     const id = normalizeTransactionId(transactionId)
@@ -574,6 +599,109 @@ export class DominaiteClient {
       }, reply)
     }
     throw refundFailure(reply, 'The API answered the refund list without a list body')
+  }
+
+  /**
+   * Starts a card payment on one of your terminals from your register. Answers the new
+   * payment, status pending (HTTP 201), or the same payment on a replay (HTTP 200). Nothing
+   * is charged yet: the Dominaite POS app on the terminal has 90 seconds to take the request,
+   * then the customer pays on the terminal. Follow it with waitForTerminalPayment().
+   *
+   * Needs a terminal key (scope terminal-payments). The Idempotency-Key is required and
+   * signed: derive it from your sale (the receipt or basket id), never per attempt. The same
+   * key with the same body answers the same payment and never starts a second one, so the
+   * client retries this call after a network failure or a 5xx. The exception is
+   * IDENTITY_UNAVAILABLE (503): it is the route's own answer and is never sent again, and a new
+   * attempt needs a new key. A new key always starts a new payment. amount is MINOR units of the gateway's exponent (10100 is 101.00 EUR, 1500 is
+   * 1,500 HUF).
+   *
+   * Throws TerminalPaymentError when the gateway answered with a code: TERMINAL_BUSY (409,
+   * retryable with the SAME key, or read your own earlier attempt instead),
+   * TERMINAL_NOT_FOUND, TERMINAL_NOT_IN_POS_MODE, TERMINAL_PAYMENT_CURRENCY_MISMATCH,
+   * IDEMPOTENCY_KEY_REUSED, and TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES,
+   * TERMINAL_PAYMENT_DEVICE_OFFLINE or IDENTITY_UNAVAILABLE, where the request was cancelled
+   * and a retry needs a NEW key. Otherwise AuthenticationError (403 INSUFFICIENT_SCOPE for a
+   * key without the scope, 403 TERMINAL_PAYMENTS_NOT_ENABLED), RateLimitError, ApiError, or
+   * TransportError (network or 5xx: retry with the same key).
+   */
+  async createTerminalPayment(params: CreateTerminalPaymentParams): Promise<TerminalPayment> {
+    const { idempotencyKey, body } = this.#prepareTerminalPaymentRequest(params)
+    // IDENTITY_UNAVAILABLE on a 503 is the route's own answer (the request was cancelled and
+    // a retry needs a new key), so it is not retried. SERVICE_UNAVAILABLE is, with the same key.
+    const reply = await this.#send('POST', TERMINAL_PAYMENTS_PATH, body, idempotencyKey, {
+      ownCodes: ['IDENTITY_UNAVAILABLE'],
+    })
+    return readTerminalPayment(reply)
+  }
+
+  /**
+   * Reads one terminal payment. With options.waitSeconds (a whole number, 0 to 25) the answer
+   * is held until the status is final, or until the wait ends with the status as it is then.
+   * Without it the answer is immediate. A long wait is not cut by timeoutMs: this call waits
+   * at least waitSeconds plus 10 seconds.
+   *
+   * Only the read carries `transaction`, the linked payment record, and only once it is
+   * linked. The status can be any string: an unrecognised one comes back as it was sent.
+   *
+   * Throws TerminalPaymentError TERMINAL_PAYMENT_NOT_FOUND (404) for an id that is not yours
+   * (or at another location than your key's). Otherwise AuthenticationError, RateLimitError,
+   * ApiError, or TransportError.
+   */
+  async getTerminalPayment(id: string, options: GetTerminalPaymentOptions = {}): Promise<TerminalPayment> {
+    const normalized = normalizeTerminalPaymentId(id)
+    const waitSeconds = options?.waitSeconds
+    if (
+      waitSeconds !== undefined &&
+      (!Number.isInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > TERMINAL_PAYMENT_MAX_WAIT_SECONDS)
+    ) {
+      throw new TypeError(`waitSeconds must be a whole number from 0 to ${TERMINAL_PAYMENT_MAX_WAIT_SECONDS}`)
+    }
+    // GET signs the path WITHOUT the query string, an EMPTY idempotency key and an EMPTY body.
+    const reply = await this.#send('GET', `${TERMINAL_PAYMENTS_PATH}/${normalized}`, null, '', {
+      query: waitSeconds === undefined ? '' : `?waitSeconds=${waitSeconds}`,
+      ...(waitSeconds === undefined ? {} : { timeoutMs: Math.max(this.#timeoutMs, waitSeconds * 1000 + LONG_POLL_MARGIN_MS) }),
+    })
+    return readTerminalPayment(reply)
+  }
+
+  /**
+   * Reads a terminal payment with the long poll, again and again, until its status is one of
+   * TERMINAL_PAYMENT_FINAL_STATUSES, and answers that payment. By default it gives up 400
+   * seconds after the call (options.giveUpAfterMs).
+   *
+   * A final status is a result, never an exception: approved, declined, cancelled, expired
+   * and unknown all resolve. `unknown` means the terminal may have charged the card and we do
+   * not know yet. Do not charge the customer again by any other way (another request,
+   * another terminal, cash) until you know. It can still move to approved or declined: read
+   * it again later with getTerminalPayment(). The limit is checked between reads, so one read
+   * can run past it: a long poll holds up to 25 seconds, and the client's retries on a network
+   * error or a 5xx add more. If the limit passes first, the last payment
+   * read resolves with a status that is not final: check it before you act on it. A status
+   * this SDK does not know counts as not final.
+   *
+   * A TransportError or any other error thrown here does not mean the payment failed: it may
+   * still be live on the terminal. Read it again, and never start a second one for the sale.
+   */
+  async waitForTerminalPayment(id: string, options: WaitForTerminalPaymentOptions = {}): Promise<TerminalPayment> {
+    const normalized = normalizeTerminalPaymentId(id)
+    const giveUpAfterMs = options?.giveUpAfterMs ?? DEFAULT_TERMINAL_PAYMENT_WAIT_MS
+    if (typeof giveUpAfterMs !== 'number' || !Number.isFinite(giveUpAfterMs) || giveUpAfterMs < 0) {
+      throw new TypeError('giveUpAfterMs must be a number of milliseconds, 0 or more')
+    }
+    const deadline = Date.now() + giveUpAfterMs
+    for (;;) {
+      const started = Date.now()
+      const waitSeconds = Math.min(TERMINAL_PAYMENT_MAX_WAIT_SECONDS, Math.ceil(Math.max(0, deadline - started) / 1000))
+      const payment = await this.getTerminalPayment(normalized, { waitSeconds })
+      const now = Date.now()
+      if (isFinalTerminalPaymentStatus(payment.status) || now >= deadline) {
+        return payment
+      }
+      // A read that came back at once without a final status must not turn into a tight loop.
+      if (now - started < TERMINAL_PAYMENT_MIN_POLL_MS) {
+        await this.#sleep(Math.min(TERMINAL_PAYMENT_MIN_POLL_MS, deadline - now))
+      }
+    }
   }
 
   /**
@@ -856,6 +984,37 @@ export class DominaiteClient {
     return { idempotencyKey: normalizeIdempotencyKey(providedKey), body: encodeBody(bodyParams) }
   }
 
+  #prepareTerminalPaymentRequest(params: CreateTerminalPaymentParams): { idempotencyKey: string; body: string } {
+    if (!isPlainObject(params)) {
+      throw new TypeError('params must be an object')
+    }
+    if (typeof params.tid !== 'string' || params.tid.trim() === '') {
+      throw new TypeError('tid must be the terminal\'s TID, a non-empty string')
+    }
+    if (countCodePoints(params.tid) > TERMINAL_PAYMENT_TID_MAX_CODE_POINTS) {
+      throw new TypeError(`tid must be at most ${TERMINAL_PAYMENT_TID_MAX_CODE_POINTS} characters`)
+    }
+    if (!Number.isSafeInteger(params.amount) || params.amount <= 0) {
+      throw new TypeError('amount must be a positive integer in MINOR units (e.g. 2500 for 25.00 EUR)')
+    }
+    if (typeof params.currency !== 'string' || !CURRENCY_PATTERN.test(params.currency)) {
+      throw new TypeError('currency must be a three-letter uppercase ISO 4217 code, e.g. EUR')
+    }
+    if (params.reference !== undefined) {
+      if (typeof params.reference !== 'string') {
+        throw new TypeError('reference must be a string')
+      }
+      if (countCodePoints(params.reference) > TERMINAL_PAYMENT_REFERENCE_MAX_CODE_POINTS) {
+        throw new TypeError(`reference must be at most ${TERMINAL_PAYMENT_REFERENCE_MAX_CODE_POINTS} characters`)
+      }
+    }
+
+    // Every field goes out as given, so a field the gateway adds later needs no new SDK
+    // release. The key is a header, never a body field.
+    const { idempotencyKey: providedKey, ...bodyParams } = params
+    return { idempotencyKey: normalizeIdempotencyKey(providedKey), body: encodeBody(bodyParams) }
+  }
+
   /** Sends and applies the generic failure rules: 5xx is transport, 4xx is ApiError. */
   async #request(
     method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
@@ -890,7 +1049,7 @@ export class DominaiteClient {
     for (let attempt = 0; ; attempt++) {
       let reason: string | null
       try {
-        const reply = await this.#sendOnce(method, path, body, idempotencyKey, options.query ?? '', attempt)
+        const reply = await this.#sendOnce(method, path, body, idempotencyKey, options.query ?? '', attempt, options.timeoutMs ?? this.#timeoutMs)
         reason = attempt < maxRetries ? retryReason(reply, options.ownCodes ?? []) : null
         if (reason === null) {
           return reply
@@ -919,11 +1078,12 @@ export class DominaiteClient {
     idempotencyKey: string,
     query: string,
     attempt: number,
+    timeoutMs: number,
   ): Promise<Reply> {
     const started = performance.now()
     const outcome: Outcome = { status: 'error', requestId: null }
     try {
-      return await this.#exchange(method, path, body, idempotencyKey, query, outcome)
+      return await this.#exchange(method, path, body, idempotencyKey, query, outcome, timeoutMs)
     } catch (error) {
       throw withRequestId(error, outcome.requestId === '' ? null : outcome.requestId)
     } finally {
@@ -952,6 +1112,7 @@ export class DominaiteClient {
     idempotencyKey: string,
     query: string,
     outcome: Outcome,
+    timeoutMs: number,
   ): Promise<Reply> {
     const json = body ?? ''
     const timestamp = Math.floor(Date.now() / 1000).toString()
@@ -987,7 +1148,7 @@ export class DominaiteClient {
         // and the answer coming back would be that host's, not the gateway's.
         redirect: 'manual',
         ...(body === null ? {} : { body }),
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {
       throw new TransportError(`Could not reach the Dominaite API: ${describe(error)}`)
@@ -1114,6 +1275,8 @@ interface SendOptions {
   maxRetries?: number
   /** Overrides the base delay for this call. */
   baseDelayMs?: number
+  /** Overrides the client's timeoutMs for each attempt of this call (a long poll needs more). */
+  timeoutMs?: number
   /** Called before each retry with the reason and the number of the attempt about to run. */
   onRetry?: (reason: string, attempt: number) => void
 }
@@ -1249,6 +1412,12 @@ function accessDeniedMessage(httpStatus: number, errorCode: string, apiMessage: 
       "A key's scopes are fixed when it is issued: use a key that holds this scope."
     )
   }
+  if (errorCode === 'TERMINAL_PAYMENTS_NOT_ENABLED') {
+    return (
+      'Terminal payments are not switched on for the terminal\'s location. Nothing was created. ' +
+      'An Owner or Admin of your account switches them on in the location\'s settings.'
+    )
+  }
   if (errorCode === 'VERIFY_ONLY_NOT_ENABLED') {
     return (
       'Verify-only sessions are not enabled for your account. Nothing was created. ' +
@@ -1313,6 +1482,66 @@ function refundFailure(reply: Reply, noBodyMessage: string): DominaiteError {
 
 function isRefundErrorCode(code: string): code is RefundErrorCode {
   return (REFUND_ERROR_CODES as readonly string[]).includes(code)
+}
+
+/**
+ * A terminal payment reply: the payment on a 2xx, a TerminalPaymentError for the route's codes
+ * on a 4xx (and IDENTITY_UNAVAILABLE on its 503), and the generic reading otherwise.
+ */
+function readTerminalPayment(reply: Reply): TerminalPayment {
+  const data = reply.envelope['data']
+  if (reply.status < 300 && isPlainObject(data) && typeof data['id'] === 'string' && typeof data['status'] === 'string') {
+    return withMeta(toTerminalPayment(data), reply)
+  }
+
+  const errorCode = stringOr(reply.error['code'], '')
+  if (
+    errorCode !== '' &&
+    isTerminalPaymentErrorCode(errorCode) &&
+    ((reply.status >= 400 && reply.status < 500) || (reply.status >= 500 && errorCode === 'IDENTITY_UNAVAILABLE'))
+  ) {
+    throw withRequestId(
+      new TerminalPaymentError(
+        reply.status,
+        errorCode,
+        stringOr(reply.error['message'], 'The terminal payment request was refused.'),
+        reply.envelope,
+      ),
+      reply.requestId,
+    )
+  }
+  if (reply.status >= 400) {
+    throw rejection(reply)
+  }
+  throw withRequestId(
+    new ApiError(reply.status, 'The API answered the terminal payment without a payment body', undefined, reply.envelope),
+    reply.requestId,
+  )
+}
+
+function isTerminalPaymentErrorCode(code: string): code is TerminalPaymentErrorCode {
+  return (TERMINAL_PAYMENT_ERROR_CODES as readonly string[]).includes(code)
+}
+
+const FINAL_TERMINAL_PAYMENT_STATUSES: ReadonlySet<string> = new Set(TERMINAL_PAYMENT_FINAL_STATUSES)
+
+function isFinalTerminalPaymentStatus(status: string): boolean {
+  return FINAL_TERMINAL_PAYMENT_STATUSES.has(status)
+}
+
+/** Passes the payment through as sent: absent fields stay absent, unknown fields and statuses survive. */
+function toTerminalPayment(data: Record<string, unknown>): TerminalPayment {
+  return {
+    ...data,
+    id: String(data['id']),
+    status: stringOr(data['status'], ''),
+    tid: stringOr(data['tid'], ''),
+    amount: numberOr(data['amount'], 0),
+    currency: stringOr(data['currency'], ''),
+    terminalReference: stringOr(data['terminalReference'], ''),
+    createdAt: stringOr(data['createdAt'], ''),
+    expiresAt: stringOr(data['expiresAt'], ''),
+  }
 }
 
 /**
@@ -1604,6 +1833,15 @@ function normalizeTransactionId(transactionId: unknown): string {
   const normalized = String(transactionId ?? '').trim().toLowerCase()
   if (!UUID_PATTERN.test(normalized)) {
     throw new TypeError('transactionId must be the payment UUID returned by createCheckoutSession() or a charge')
+  }
+  return normalized
+}
+
+/** The terminal payment id goes into the signed path in the lowercase hyphenated form the gateway signs. */
+function normalizeTerminalPaymentId(id: unknown): string {
+  const normalized = String(id ?? '').trim().toLowerCase()
+  if (!UUID_PATTERN.test(normalized)) {
+    throw new TypeError('id must be the terminal payment id returned by createTerminalPayment()')
   }
   return normalized
 }

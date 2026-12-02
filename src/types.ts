@@ -524,6 +524,131 @@ export interface Refund {
   [key: string]: unknown
 }
 
+/**
+ * Every status a terminal payment can have, in the contract's order. pending: waiting for the
+ * app on the terminal, at most 90 seconds. claimed: the customer is paying. The rest are in
+ * {@link TERMINAL_PAYMENT_FINAL_STATUSES}. These are NOT checkout or charge statuses: do not
+ * use isPaid() or isTerminal() for a terminal payment (cancelled is in both lists, with another
+ * meaning), use TERMINAL_PAYMENT_FINAL_STATUSES. Treat a value you do not recognise as still open.
+ */
+export const TERMINAL_PAYMENT_STATUSES = [
+  'pending',
+  'claimed',
+  'approved',
+  'declined',
+  'unknown',
+  'cancelled',
+  'expired',
+] as const
+
+/** One of the terminal payment statuses this SDK knows about. Unknown values arrive as plain strings. */
+export type TerminalPaymentStatus = (typeof TERMINAL_PAYMENT_STATUSES)[number]
+
+/**
+ * The statuses that end the wait, in the contract's order. approved, declined, cancelled and
+ * expired never change. unknown ends the wait too, but it can still move to approved or
+ * declined later: the card may be charged, so do not charge again by any other way, and read
+ * the payment again later.
+ */
+export const TERMINAL_PAYMENT_FINAL_STATUSES = ['approved', 'declined', 'unknown', 'cancelled', 'expired'] as const
+
+/** Parameters for {@link DominaiteClient.createTerminalPayment}. */
+export interface CreateTerminalPaymentParams {
+  /** The terminal's TID, as you see it on the terminal. At most 50 characters. */
+  tid: string
+  /**
+   * MINOR units of the currency exponent the gateway uses: 10100 is 101.00 EUR, and 1500 is
+   * 1,500 HUF (use toMinorUnits()). Above 0.
+   */
+  amount: number
+  /** ISO 4217 code in upper case. It must be the currency the terminal takes. */
+  currency: string
+  /** Your own reference for the sale, at most 64 characters. Echoed on reads and webhooks. */
+  reference?: string
+  /**
+   * Required. Derive it from YOUR sale (the receipt or basket id), never per attempt: the same
+   * key with the same body answers the same payment and never starts a second one. A new key
+   * always starts a new payment.
+   */
+  idempotencyKey: string
+  /** Anything else the API accepts. */
+  [key: string]: unknown
+}
+
+/** Options for {@link DominaiteClient.getTerminalPayment}. */
+export interface GetTerminalPaymentOptions {
+  /**
+   * Hold the answer for up to this many seconds (a whole number, 0 to 25) until the status is
+   * final. The answer comes early when the status changes. Omit it to read at once.
+   */
+  waitSeconds?: number
+}
+
+/** Options for {@link DominaiteClient.waitForTerminalPayment}. */
+export interface WaitForTerminalPaymentOptions {
+  /**
+   * Overall time limit in milliseconds. Defaults to 400000: the 90 seconds a terminal app has
+   * to take the request, plus the 300 seconds it has for the result, plus a margin. A limit of 0
+   * reads once. It is checked between reads, so one read can run past it.
+   */
+  giveUpAfterMs?: number
+}
+
+/** What a terminal payment says about the sale as the terminal reported it. Each member is absent when not sent. */
+export interface TerminalPaymentResult {
+  resultCode?: string
+  authorizationCode?: string
+  /** The card number, masked. Never the full number. */
+  maskedPan?: string
+  /** For example VISA or MASTERCARD. */
+  cardScheme?: string
+  terminalTransactionId?: string
+  /** The terminal's message, for your staff. Do not branch on it. */
+  message?: string
+  [key: string]: unknown
+}
+
+/** The payment record linked to a terminal payment. Only reads carry it. */
+export interface TerminalPaymentTransaction {
+  /** The data.transactionId of this sale's payment.* webhooks. */
+  id: string
+  /** One of the terminal payment statuses; the payment record's status now. For money, it wins. */
+  status: TerminalPaymentStatus | string
+  /** ISO 8601 UTC, when the request was linked to the payment record. */
+  linkedAt: string
+  [key: string]: unknown
+}
+
+/**
+ * A register-started card payment on a terminal. The gateway leaves out fields that have no
+ * value, so an optional field is absent, not null.
+ */
+export interface TerminalPayment {
+  /** The id to read the payment with. */
+  id: string
+  status: TerminalPaymentStatus | string
+  tid: string
+  /** MINOR units, as you sent it. */
+  amount: number
+  currency: string
+  reference?: string
+  /** TP and 16 characters: the invoice number the terminal uses for the sale. */
+  terminalReference: string
+  /** ISO 8601 UTC. */
+  createdAt: string
+  /** ISO 8601 UTC, createdAt plus 90 seconds: a request no app has taken by then is expired. */
+  expiresAt: string
+  /** ISO 8601 UTC, when the app on the terminal took the request. */
+  claimedAt?: string
+  /** ISO 8601 UTC, when the payment reached its current final status. */
+  completedAt?: string
+  /** On approved, declined and unknown only. An empty object on an unknown the terminal never reported. */
+  result?: TerminalPaymentResult
+  /** Reads only: the create and its replay leave it out. Absent until the payment record is linked. */
+  transaction?: TerminalPaymentTransaction
+  [key: string]: unknown
+}
+
 /** What {@link DominaiteClient.listRefunds} returns: one payment's refunds and its totals. */
 export interface RefundList {
   /** The payment whose refunds these are. */
@@ -1025,6 +1150,22 @@ export interface PaymentWebhookData {
    * example when nobody declined the payment.
    */
   declineClass?: DeclineClass | (string & {}) | null
+  /**
+   * On a payment taken on a terminal that you started with createTerminalPayment(): which
+   * terminal payment it was. Absent on every other event, so check it before you read it.
+   */
+  terminalPayment?: PaymentWebhookTerminalPayment
+  [key: string]: unknown
+}
+
+/** The terminalPayment object of a payment.* event. */
+export interface PaymentWebhookTerminalPayment {
+  /** The same id as on the terminal payment's read. */
+  id: string
+  /** The reference your register sent with the terminal payment. Null when it sent none. */
+  reference?: string | null
+  /** TP and 16 characters: the invoice number the terminal used for the sale. */
+  terminalReference: string
   [key: string]: unknown
 }
 

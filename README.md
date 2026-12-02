@@ -47,8 +47,13 @@ Each key holds one or more scopes. A route answers only a key that holds its sco
 | `payments` | Checkout sessions and status reads, stored-card charges and revokes, refunds, plans and agreements. |
 | `transactions:read` | `listTransactions()`. |
 | `webhooks:manage` | `createWebhookEndpoint()`, `listWebhookEndpoints()` and `deleteWebhookEndpoint()`. |
+| `terminal-payments` | `createTerminalPayment()`, `getTerminalPayment()` and `waitForTerminalPayment()`. A register key (terminal key) holds this scope alone. It also calls `ping()`, `getIntegrationContract()` and the refund methods. See [Register payments](#register-payments-terminal-payments). |
 
-A key holds `payments` alone, or one or both of the other two scopes. A key with
+A key holds `payments` alone, or one or both of the other scopes (`transactions:read`,
+`webhooks:manage`). A terminal key holds
+`terminal-payments` alone. Besides the three terminal payment methods, it can call `ping()`,
+`getIntegrationContract()` and the three refund methods. Every other route answers it 403
+`INSUFFICIENT_SCOPE`. A key with
 `transactions:read` or `webhooks:manage` is a reporting key: a second key next to your payments key.
 It is for the whole account and cannot be bound to a storefront. If your dashboard has no reporting
 key section, ask us for the key. A key issued without scopes holds `payments`. The scopes of a key
@@ -71,6 +76,7 @@ refunds, plans, agreements and card revokes. For the things below, ask us throug
 | Scheduled charges: with them on, the platform charges the stored card each period. | The platform runs no scheduled charge and no retry, even when the subscription session works. |
 | Verify-only sessions: a `verifyOnly` session saves a card with no payment. | `createCheckoutSession()` with `verifyOnly: true` answers 403 `VERIFY_ONLY_NOT_ENABLED`, thrown as `AuthenticationError`. |
 | Card fields: we enable them per merchant on request. See [Card fields](#card-fields). | `createCheckoutSession()` with `integration: 'fields'` answers 400 `INVALID_SELECTION`. |
+| Terminal payments: an Owner or Admin of your account switches them on per location, in the location's settings. See [Register payments](#register-payments-terminal-payments). | `createTerminalPayment()` answers 403 `TERMINAL_PAYMENTS_NOT_ENABLED`, thrown as `AuthenticationError`. |
 | A reporting key: the webhook endpoint methods and `listTransactions()` need it. See [Key scopes](#key-scopes). | A payments key always gets HTTP 403 `INSUFFICIENT_SCOPE` on these methods, thrown as `AuthenticationError`. |
 
 ## Quickstart (zero to a signed session against dev)
@@ -733,9 +739,13 @@ with `toMinorUnits()`; omit it to refund everything still refundable (the SDK th
 `amount` at all). A refund is always in the payment's currency, and partial refunds add up: the
 amount may not exceed what is left after earlier refunds and refunds still in progress.
 
-The API refunds online (card-not-present) payments only. `createRefund()` on a payment made on a
-terminal answers 404 `PAYMENT_NOT_FOUND`. Whoever holds the payments key can refund up to the paid
-amount. Keep that key on your server.
+A payments key refunds online (card-not-present) payments. A terminal key refunds a sale you
+started with `createTerminalPayment()`: pass `transaction.id` of the terminal payment as
+`transactionId`. Each key gets 404 `PAYMENT_NOT_FOUND` for a payment of the other kind: a payments
+key for a terminal sale, a terminal key for an online payment. Until `getTerminalPayment()` shows
+`transaction`, the refund of a terminal sale answers the same 404. A key bound to one location
+refunds only the sales of its location. Whoever holds a key can refund up to the paid amount of
+the payments that key sees. Keep the key on your server.
 
 ```js
 import { ErrorCodes, RefundError, toMinorUnits } from '@dominaite/merchant-sdk'
@@ -787,7 +797,7 @@ When the gateway refuses the request itself, the SDK throws `RefundError` (an `A
 
 | `errorCode` | HTTP | What to do |
 |---|---|---|
-| `PAYMENT_NOT_FOUND` | 404 | No card-not-present payment with this id under your account. |
+| `PAYMENT_NOT_FOUND` | 404 | No payment of the kind your key refunds with this id under your account: a payments key sees online payments only, a terminal key sees terminal sales only (and only once the terminal payment shows `transaction`). |
 | `REFUND_NOT_FOUND` | 404 | `getRefund()` only. Right after the 202 the refund may not be picked up yet: poll again for up to 60 seconds. `retryable` is true. |
 | `PAYMENT_NOT_REFUNDABLE` | 422 | Not paid, already fully refunded, or everything left is already being refunded. Nothing was queued; the key is not burnt. |
 | `REFUND_AMOUNT_EXCEEDED` | 422 | More than what is left to refund; the message names the amount left. Nothing was queued; the key is not burnt. |
@@ -826,6 +836,129 @@ refunds made in the dashboard included. `refundableAmount` is what a new refund 
 ```js
 const { refundableAmount, refunds } = await client.listRefunds(transactionId)
 ```
+
+## Register payments (terminal payments)
+
+Your register can ask one of your card terminals to take a card payment. The register creates the
+request, the Dominaite POS app on the terminal takes it, and the customer pays on the terminal.
+These calls need a register key (a terminal key) with the `terminal-payments` scope. That key can
+call only the terminal payment methods, plus `ping()`, `getIntegrationContract()` and the three
+refund methods (see [Refunds](#refunds)). A payments key gets 403 `INSUFFICIENT_SCOPE` here.
+
+```sh
+export DOMINAITE_TERMINAL_KEY_ID=dmk_...
+export DOMINAITE_TERMINAL_SECRET=dms_...
+export DOMINAITE_BASE_URL=https://api.staging.dominaite.com/payments
+```
+
+```js
+import {
+  DominaiteClient,
+  TerminalPaymentError,
+  orderIdempotencyKey,
+} from '@dominaite/merchant-sdk'
+
+const client = new DominaiteClient({
+  keyId: process.env.DOMINAITE_TERMINAL_KEY_ID,
+  secret: process.env.DOMINAITE_TERMINAL_SECRET,
+  baseUrl: process.env.DOMINAITE_BASE_URL,
+})
+
+try {
+  const payment = await client.createTerminalPayment({
+    tid: 'T0001234',                 // the TID you see on the terminal
+    amount: 10100,                   // minor units: 101.00 EUR
+    currency: 'EUR',
+    reference: 'receipt-1042',       // optional, your own reference
+    idempotencyKey: orderIdempotencyKey({
+      scope: 'terminal', orderId: 'receipt-1042', amountMinor: 10100, currency: 'EUR',
+    }),
+  })
+
+  // Reads again and again (25 second long polls) until the status is final.
+  const result = await client.waitForTerminalPayment(payment.id)
+
+  switch (result.status) {
+    case 'approved':
+      // Paid. result.result can have the card scheme and the masked card number.
+      // result.transaction is the payment record. It can arrive later than the status:
+      // read the payment again with getTerminalPayment(payment.id).
+      break
+    case 'declined':  // the terminal reported no charge
+    case 'expired':   // no app took the request within 90 seconds
+    case 'cancelled': // no app took the request, and none can take it now
+      // Read result.transaction before you take another payment: a payment record
+      // that shows a charge wins. A new attempt needs a NEW idempotency key.
+      break
+    case 'unknown':
+      // The terminal may have charged the card. Do NOT charge again by any other way.
+      // Read the payment again later with getTerminalPayment(payment.id).
+      break
+    default:
+      // The time limit passed first, or a status this SDK does not know: not final.
+  }
+} catch (error) {
+  if (error instanceof TerminalPaymentError && error.errorCode === 'TERMINAL_BUSY') {
+    // Another request is on this terminal. Retry with the SAME key once it ended.
+  }
+}
+```
+
+The three calls:
+
+- `createTerminalPayment({ tid, amount, currency, reference?, idempotencyKey })` answers the new
+  payment in status `pending` (HTTP 201). The `Idempotency-Key` is required and signed. Derive it
+  from your sale, never per attempt. The same key with the same body answers the same payment
+  (HTTP 200) and never starts a second one, so the client retries this call after a network failure or a 5xx. The exception is
+  `IDENTITY_UNAVAILABLE` (503): it is the route's own answer and is never sent again, and a new
+  attempt needs a new key. A new key always starts a new payment. `amount` is minor units, like a checkout session.
+- `getTerminalPayment(id, { waitSeconds? })` reads one payment. `waitSeconds` is a whole number
+  from 0 to 25: the answer is held until the status is final, or until the wait ends. A call with
+  `waitSeconds` is not cut by `timeoutMs`. Only a read carries `transaction`, the linked payment
+  record (`transaction.id` is the `data.transactionId` of the `payment.*` webhooks).
+- `waitForTerminalPayment(id, { giveUpAfterMs? })` reads with the 25 second long poll until the
+  status is final. The default limit is 400000 ms: the terminal app has 90 seconds to take the
+  request and 300 seconds for the result. The limit is checked between reads, so one read can run
+  past it: a long poll holds up to 25 seconds, and the client's retries on a network error or a
+  5xx add more. If the limit passes first, it answers the last payment it read, and that status
+  is not final. An error thrown here does not mean the payment failed:
+  read the payment again, and never start a second one for the sale.
+
+`status` is one of `TERMINAL_PAYMENT_STATUSES`: `pending`, `claimed`, or one of
+`TERMINAL_PAYMENT_FINAL_STATUSES`: `approved`, `declined`, `unknown`, `cancelled`, `expired`.
+A final status is a result, not an exception, and the wait helper never throws for one. The
+status is open: a value this SDK does not know comes back as sent, and counts as not final. These
+statuses are separate from the checkout statuses. Do not use `isPaid()` or `isTerminal()` for a
+terminal payment (`cancelled` is a status in both lists, with another meaning): use
+`TERMINAL_PAYMENT_FINAL_STATUSES`.
+
+**`unknown` ends the wait, not the question about the money.** The terminal may have charged the
+card and we do not know yet. Do not charge the customer again by any other way (another request,
+another terminal, cash) until you know. Read the payment again later: it can still move to
+`approved` or `declined`. `declined`, `expired` and `cancelled` say the terminal reported no
+charge or no app took the request. They do not prove the card was not charged: if `transaction`
+shows a charge, the payment record wins.
+
+When a route refuses the request, the SDK throws `TerminalPaymentError` (an `ApiError`) with
+`errorCode`, `httpStatus` and `retryable`:
+
+| `errorCode` | HTTP | What to do |
+|---|---|---|
+| `TERMINAL_BUSY` | 409 | Another request on this terminal is pending or claimed. Read your own earlier attempt, or retry with the **same** key once it ended, for at most 390 seconds. `retryable` is true. |
+| `TERMINAL_NOT_FOUND` | 404 | No terminal of yours with this TID, or at another location than your key. |
+| `TERMINAL_NOT_IN_POS_MODE` | 409 | The terminal does not take payments from the Dominaite POS app. |
+| `TERMINAL_PAYMENT_CURRENCY_MISMATCH` | 422 | The currency is not the one the terminal takes. |
+| `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES`, `TERMINAL_PAYMENT_DEVICE_OFFLINE` | 409 | The app cannot take the request. It was created and cancelled. Fix the cause, then use a **new** key. |
+| `IDENTITY_UNAVAILABLE` | 503 | The terminal could not be reached. The request was cancelled. Use a **new** key. The client does not retry it. |
+| `TERMINAL_PAYMENT_NOT_FOUND` | 404 | Read only: no payment with this id under your account. |
+| `INVALID_CURRENCY` | 400 | The currency is not an ISO 4217 code we know. |
+| `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_REUSED` | 400, 422 | The key was missing or too long, or it was first used for another tid, amount, currency or reference. |
+
+These codes arrive as other errors. `AuthenticationError` carries the 403 codes
+`TERMINAL_PAYMENTS_NOT_ENABLED` (an Owner or Admin switches terminal payments on in the
+location's settings) and `INSUFFICIENT_SCOPE`. A 503 `SERVICE_UNAVAILABLE` is a `TransportError`
+that the client retries with the same key. While terminal payments are off for the platform, the
+create answers a plain `ApiError` 404.
 
 ## Webhooks
 
@@ -923,6 +1056,10 @@ for example when nobody declined the payment.
 `apiVersion` is the dated version of the payload shapes. A new date means a breaking change to the
 envelope or a `data` shape; added fields keep the current date. A gateway that predates it does not
 send it, so the SDK types it as optional.
+
+On a payment taken on a terminal that you started with `createTerminalPayment()`, `payment.succeeded`
+and `payment.failed` carry `data.terminalPayment` (`id`, `terminalReference` and `reference`, null
+when you sent none). It is absent on every other event, so check that it is there before you read it.
 
 ### Verify first, parse second
 
@@ -1195,7 +1332,8 @@ absent. It is `null` when no answer arrived. On a result it is non-enumerable, s
 | `StorefrontError` | 409 or 400 about the website the payment belongs to. `errorCode` is a storefront code, see below. Extends `ApiError`. | Fix the storefront setup. Retrying does not help. |
 | `ChargeError` | `chargePaymentMethod` answered with a charge code (`CHARGE_ERROR_CODES`), including 404 `PAYMENT_METHOD_NOT_FOUND` and `AGREEMENT_NOT_FOUND`. Extends `ApiError`; `charge` is the charge row when the API attached one. | Branch on `errorCode`. See [Stored payment methods](#stored-payment-methods-recurring). |
 | `RefundError` | A refund route refused with one of the refund codes. Extends `ApiError`; `retryable` says whether the same request can succeed later. | See [Refunds](#refunds). |
-| `AuthenticationError` | 401 with `INVALID_API_KEY`, `INVALID_SIGNATURE`, `TIMESTAMP_OUT_OF_RANGE` or `IP_NOT_ALLOWED`. 403 with `INSUFFICIENT_SCOPE` (the key does not hold the route's scope) or `VERIFY_ONLY_NOT_ENABLED`. `httpStatus` tells 401 from 403. | On 401, fix the key id, secret, server clock or allowlist. On `INSUFFICIENT_SCOPE`, use a key that holds the scope. On `VERIFY_ONLY_NOT_ENABLED`, ask us to switch verify-only on. Never retry-loop. |
+| `TerminalPaymentError` | A terminal payment route refused with one of the terminal payment codes (`TERMINAL_PAYMENT_ERROR_CODES`). Extends `ApiError`; `retryable` is true for `TERMINAL_BUSY`. | See [Register payments](#register-payments-terminal-payments). |
+| `AuthenticationError` | 401 with `INVALID_API_KEY`, `INVALID_SIGNATURE`, `TIMESTAMP_OUT_OF_RANGE` or `IP_NOT_ALLOWED`. 403 with `INSUFFICIENT_SCOPE` (the key does not hold the route's scope), `VERIFY_ONLY_NOT_ENABLED` or `TERMINAL_PAYMENTS_NOT_ENABLED`. `httpStatus` tells 401 from 403. | On 401, fix the key id, secret, server clock or allowlist. On `INSUFFICIENT_SCOPE`, use a key that holds the scope. On `VERIFY_ONLY_NOT_ENABLED`, ask us to switch verify-only on. On `TERMINAL_PAYMENTS_NOT_ENABLED`, an Owner or Admin of your account switches terminal payments on in the location's settings. Never retry-loop. |
 | `RateLimitError` | 429. `errorCode` says which limit: `RATE_LIMIT_EXCEEDED` (over 60 requests/min for the key or 120/min for the IP), `CHARGE_VELOCITY_EXCEEDED` or `CHARGE_DECLINE_RATE_EXCEEDED` (stored-card charges). `retryAfterSeconds` carries `Retry-After` when it was a whole number of seconds, else `null`. `result` is the whole answer. | Wait `retryAfterSeconds` (or your own backoff), then send it again with the **same** idempotency key. The SDK does not retry this for you. |
 | `TransportError` | Network failure, timeout, 5xx, or a response body over 10MB. On a 5xx, `httpStatus` is the status and `errorCode` the API's code when it sent one (`INTERNAL_ERROR`, `MERCHANT_API_UNAVAILABLE`). The client already retried it `maxRetries` times, except for `createWebhookEndpoint`, a DELETE or PATCH call, and a body over 10MB, which it sends once. | Retry later with the **same** idempotency key, and expect a replay refusal if the first attempt did land. |
 | `ApiError` | Any other rejecting or unexpected response. `httpStatus` carries the HTTP status, `errorCode` the API's code when it sent one, and `result` the whole answer. | Inspect. A 422 means an idempotency key was replayed with a different body - use a fresh key. |
@@ -1219,7 +1357,7 @@ subscriptions are not on for your account. Nothing is created on any of them.
 
 Every code the API sends has a named constant on `ErrorCodes`, so a typo fails to compile instead
 of silently never matching. The lists per route are `CHARGE_ERROR_CODES`, `REVOKE_ERROR_CODES`,
-`REFUND_ERROR_CODES`, `RECURRING_ERROR_CODES` (plans and agreements), `WEBHOOK_ERROR_CODES`,
+`REFUND_ERROR_CODES`, `TERMINAL_PAYMENT_ERROR_CODES`, `RECURRING_ERROR_CODES` (plans and agreements), `WEBHOOK_ERROR_CODES`,
 `AUTH_ERROR_CODES` and `FIELD_ERROR_CODES` (the per-field codes in
 `result.error.validationErrors` of a 400):
 
