@@ -30,8 +30,10 @@ export function withRequestId<T>(error: T, requestId: string | null): T {
  * - 401 INVALID_API_KEY, INVALID_SIGNATURE, TIMESTAMP_OUT_OF_RANGE, IP_NOT_ALLOWED: fix the
  *   key id, the secret, the server clock or the IP allowlist.
  * - 403 INSUFFICIENT_SCOPE: the key signed correctly but does not hold the scope the route
- *   needs (payments, webhooks:manage or transactions:read). A key's scopes are fixed when it
- *   is issued, so use a key that holds the scope.
+ *   needs (payments, webhooks:manage, transactions:read or terminal-payments). A terminal key
+ *   also calls the three refund routes. On a refund route this code means a key that can call
+ *   none of them, such as a reporting key. A key's scopes are fixed when it is issued, so use
+ *   a key that holds the scope.
  * - 403 VERIFY_ONLY_NOT_ENABLED: a verifyOnly session, and verify-only is not on for your
  *   account. Nothing was created and the idempotency key is not burnt. We switch it on for
  *   your account.
@@ -140,6 +142,22 @@ export const ErrorCodes = Object.freeze({
 
   // revokePaymentMethod. See REVOKE_ERROR_CODES.
   UPSTREAM_CONTRACT_ERROR: 'UPSTREAM_CONTRACT_ERROR',
+
+  // Terminal payments. See TERMINAL_PAYMENT_ERROR_CODES.
+  TERMINAL_NOT_FOUND: 'TERMINAL_NOT_FOUND',
+  TERMINAL_NOT_IN_POS_MODE: 'TERMINAL_NOT_IN_POS_MODE',
+  TERMINAL_BUSY: 'TERMINAL_BUSY',
+  TERMINAL_PAYMENT_CURRENCY_MISMATCH: 'TERMINAL_PAYMENT_CURRENCY_MISMATCH',
+  /** 403 on createTerminalPayment: not switched on for the terminal's location. An AuthenticationError. */
+  TERMINAL_PAYMENTS_NOT_ENABLED: 'TERMINAL_PAYMENTS_NOT_ENABLED',
+  TERMINAL_PAYMENT_NO_DEVICE: 'TERMINAL_PAYMENT_NO_DEVICE',
+  TERMINAL_PAYMENT_MULTIPLE_DEVICES: 'TERMINAL_PAYMENT_MULTIPLE_DEVICES',
+  TERMINAL_PAYMENT_DEVICE_OFFLINE: 'TERMINAL_PAYMENT_DEVICE_OFFLINE',
+  /** 503 on createTerminalPayment: the request was cancelled. A TerminalPaymentError, not retried. */
+  IDENTITY_UNAVAILABLE: 'IDENTITY_UNAVAILABLE',
+  TERMINAL_PAYMENT_NOT_FOUND: 'TERMINAL_PAYMENT_NOT_FOUND',
+  /** 503 on createTerminalPayment: nothing was created. A TransportError; retry with the same key. */
+  SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
 
   // Plans and agreements. See RECURRING_ERROR_CODES.
   PLAN_NOT_FOUND: 'PLAN_NOT_FOUND',
@@ -537,7 +555,9 @@ export type RefundFailureCode = (typeof REFUND_FAILURE_CODES)[number]
  * {@link ApiError}, so an existing `instanceof ApiError` branch still catches it. The HTTP
  * status is on `httpStatus`, the code on `errorCode`, and `retryable` says whether sending the
  * same request again can help. Branch on `errorCode`:
- * - PAYMENT_NOT_FOUND (404): no card-not-present payment with this id under your account.
+ * - PAYMENT_NOT_FOUND (404): no payment of the kind your key refunds with this id under your
+ *   account. A payments key sees online payments only, a terminal key sees only the sales its
+ *   terminal payments started, and only once the terminal payment shows `transaction`.
  * - REFUND_NOT_FOUND (404, getRefund only, retryable): right after the 202 the refund may not
  *   be picked up yet. Poll again for up to 60 seconds; after that the id is unknown.
  * - PAYMENT_NOT_REFUNDABLE (422): not paid, already fully refunded, or everything left is
@@ -560,6 +580,68 @@ export class RefundError extends ApiError {
   constructor(httpStatus: number, errorCode: string, message: string, result: Record<string, unknown> = {}) {
     super(httpStatus, message, errorCode, result)
     this.retryable = RETRYABLE_REFUND_ERROR_CODES.has(errorCode)
+  }
+}
+
+/**
+ * Every code the terminal payment routes answer with, in the contract's order. Not all of them
+ * arrive as a {@link TerminalPaymentError}: INSUFFICIENT_SCOPE and TERMINAL_PAYMENTS_NOT_ENABLED
+ * are HTTP 403, so they arrive as an {@link AuthenticationError} like on every route, and
+ * SERVICE_UNAVAILABLE is a 503 the client retries, so it arrives as a {@link TransportError}.
+ */
+export const TERMINAL_PAYMENT_ERROR_CODES = [
+  'TERMINAL_NOT_FOUND',
+  'TERMINAL_NOT_IN_POS_MODE',
+  'TERMINAL_BUSY',
+  'TERMINAL_PAYMENT_CURRENCY_MISMATCH',
+  'TERMINAL_PAYMENTS_NOT_ENABLED',
+  'TERMINAL_PAYMENT_NO_DEVICE',
+  'TERMINAL_PAYMENT_MULTIPLE_DEVICES',
+  'TERMINAL_PAYMENT_DEVICE_OFFLINE',
+  'IDENTITY_UNAVAILABLE',
+  'TERMINAL_PAYMENT_NOT_FOUND',
+  'INVALID_CURRENCY',
+  'IDEMPOTENCY_KEY_REQUIRED',
+  'IDEMPOTENCY_KEY_REUSED',
+  'INSUFFICIENT_SCOPE',
+  'SERVICE_UNAVAILABLE',
+] as const
+
+/** One of the terminal payment error codes this SDK knows about. Unknown codes arrive as plain strings. */
+export type TerminalPaymentErrorCode = (typeof TERMINAL_PAYMENT_ERROR_CODES)[number]
+
+/** The terminal payment error codes where the same request can succeed later. */
+const RETRYABLE_TERMINAL_PAYMENT_ERROR_CODES: ReadonlySet<string> = new Set<TerminalPaymentErrorCode>([
+  'TERMINAL_BUSY',
+])
+
+/**
+ * A terminal payment route answered with an error code instead of a payment. A subclass of
+ * {@link ApiError}, so an existing `instanceof ApiError` branch still catches it. The HTTP
+ * status is on `httpStatus`, the code on `errorCode`, and `retryable` says whether sending
+ * the same request again can help. Branch on `errorCode`:
+ * - TERMINAL_BUSY (409, retryable): another request on this terminal is pending or claimed.
+ *   Nothing was created. Read your own earlier attempt instead of sending again, or retry
+ *   with the SAME key once the other request ended, for at most 390 seconds.
+ * - TERMINAL_NOT_FOUND (404), TERMINAL_NOT_IN_POS_MODE (409), TERMINAL_PAYMENT_CURRENCY_MISMATCH
+ *   (422), INVALID_CURRENCY (400): fix the request. Nothing was created.
+ * - TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE
+ *   (409) and IDENTITY_UNAVAILABLE (503): the request was created and at once cancelled. The
+ *   same key answers that cancelled request. Fix the cause, then use a NEW key.
+ * - IDEMPOTENCY_KEY_REUSED (422): the key was first used for another tid, amount, currency or
+ *   reference. IDEMPOTENCY_KEY_REQUIRED (400): the key was missing or too long.
+ * - TERMINAL_PAYMENT_NOT_FOUND (404, read): no request with this id under your account.
+ *
+ * `result` is the whole envelope the gateway sent, for fields not modelled above.
+ */
+export class TerminalPaymentError extends ApiError {
+  declare readonly errorCode: string
+  /** True for TERMINAL_BUSY: the same request can succeed later. */
+  readonly retryable: boolean
+
+  constructor(httpStatus: number, errorCode: string, message: string, result: Record<string, unknown> = {}) {
+    super(httpStatus, message, errorCode, result)
+    this.retryable = RETRYABLE_TERMINAL_PAYMENT_ERROR_CODES.has(errorCode)
   }
 }
 
