@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `createCheckoutSession` takes `skipPayerFields`: a list of payer fields the checkout widget
+  must not ask for (`firstName`, `lastName`, `phone`, `address`, `city`, `postalCode`, `state`).
+  The SDK exports the `SkipPayerField` type and the `SKIP_PAYER_FIELDS` list. The SDK does not
+  check the values. The API refuses an unknown one with 400 `INVALID_SELECTION`.
+
+### Changed
+
+- The `saveCard` docs now say what `false` does: it makes a one-off payment and hides the
+  checkout's save-card checkbox. `true` pre-ticks and hides the checkbox, so you assert that the
+  cardholder consented on your page. Leave `saveCard` out to let the checkout show the checkbox.
+  These checkout effects need the gateway release that carries them.
+
 ## 0.7.0
 
 ### Breaking

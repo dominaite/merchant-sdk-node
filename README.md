@@ -436,6 +436,29 @@ API refuses a value over its limit with a 400, which arrives as `ApiError` with 
 `VALIDATION_ERROR`. `error.result.error.validationErrors` names the field, for example
 `{ field: 'customer.postalCode', code: 'MAX_LENGTH' }`. Do not retry: fix the value first.
 
+## Skipping payer fields
+
+Pass `skipPayerFields` to tell the checkout widget not to ask for some payer fields, even when you
+do not send them in `customer`. Use any of `firstName`, `lastName`, `phone`, `address`, `city`,
+`postalCode` and `state`.
+
+```js
+await client.createCheckoutSession({
+  amount: 2500,
+  currency: 'EUR',
+  orderReference: 'order-8817',
+  idempotencyKey: 'order-8817',
+  customer: { email: 'ana@example.test' },
+  skipPayerFields: ['firstName', 'lastName', 'phone', 'address', 'city', 'postalCode', 'state'],
+})
+```
+
+Email cannot be skipped on a card payment: send `customer.email`, or the widget asks for it. Fields
+you do send are hidden anyway, so list only the ones you do not have. With all seven listed and
+`customer.email` sent, the widget asks only for the card. This is for the widget only. Card fields
+never ask for these. The SDK sends the list as given. The API refuses any other value with a 400
+`INVALID_SELECTION` on `skipPayerFields`.
+
 ## Card fields
 
 Instead of the hosted widget, you can render card fields inside your own checkout page. Card
@@ -491,7 +514,10 @@ The page saying "success" is not proof of payment. Mark the order paid only from
 ## Stored payment methods (recurring)
 
 Pass `saveCard: true` when you create a session and, once that payment is approved, the gateway
-keeps the card on file. You never see the card number or the provider token: `getStatus()` returns
+keeps the card on file. You assert that the cardholder consented on your page, so the checkout's own
+save-card checkbox is pre-ticked and hidden. `saveCard: false` makes a one-off payment and hides
+that checkbox. Leave `saveCard` out for a one-off payment where the checkout shows the checkbox.
+`agreementId` forces it on. You never see the card number or the provider token: `getStatus()` returns
 a `storedPaymentMethod` with an opaque `id` (`pm_` + 32 hex characters), the `brand`, the `last4`
 and the expiry, and that `id` is what you charge and revoke with. Store it against your customer.
 (`paymentMethod` on the same status is something else: the gateway's string category of how the
