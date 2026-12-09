@@ -814,6 +814,17 @@ const CHARGE = {
 const CHARGE_RESULT = { ...CHARGE, declineClass: null, declineCode: null, agreementId: null }
 const placed = (charge = CHARGE) => ({ status: 201, body: { success: true, data: charge } })
 
+test('skipPayerFields goes on the wire in order, and is absent when not set', async () => {
+  const skip = ['phone', 'state', 'firstName']
+  const sent = recordingFetch({ body: { success: true, checkout: CHECKOUT } })
+  await makeClient(sent.fetchImpl).createCheckoutSession({ ...SESSION_PARAMS, skipPayerFields: skip })
+  assert.deepEqual(JSON.parse(sent.calls[0].init.body).skipPayerFields, skip)
+
+  const plain = recordingFetch({ body: { success: true, checkout: CHECKOUT } })
+  await makeClient(plain.fetchImpl).createCheckoutSession({ ...SESSION_PARAMS })
+  assert.equal('skipPayerFields' in JSON.parse(plain.calls[0].init.body), false)
+})
+
 test('saveCard is sent in the session body and nowhere else', async () => {
   const { fetchImpl, calls } = recordingFetch({ body: { success: true, checkout: CHECKOUT } })
   await makeClient(fetchImpl).createCheckoutSession({ ...SESSION_PARAMS, saveCard: true })
