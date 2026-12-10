@@ -17,6 +17,7 @@ import {
   STOREFRONT_ERROR_CODES,
   SUBSCRIPTION_REFUSAL_ERROR_CODES,
   VALIDATION_ERROR_CODES,
+  VERSIONING_ERROR_CODES,
   WEBHOOK_ERROR_CODES,
 } from '../dist/esm/index.js'
 
@@ -42,6 +43,7 @@ const LISTS = {
   STOREFRONT_ERROR_CODES,
   SUBSCRIPTION_REFUSAL_ERROR_CODES,
   VALIDATION_ERROR_CODES,
+  VERSIONING_ERROR_CODES,
   WEBHOOK_ERROR_CODES,
 }
 
@@ -60,6 +62,11 @@ test('the auth codes are exactly the gateway auth group, in order, all 401', () 
 
 test('the field codes are exactly the gateway validation group, in order', () => {
   assert.deepEqual([...FIELD_ERROR_CODES], WIRE.errorCodes.validation.map((entry) => entry.code))
+})
+
+test('the versioning codes are exactly the gateway versioning group, 400 and not retried', () => {
+  assert.deepEqual([...VERSIONING_ERROR_CODES], WIRE.errorCodes.versioning.map((entry) => entry.code))
+  assert.ok(WIRE.errorCodes.versioning.every((entry) => entry.httpStatus === 400 && entry.retry === false))
 })
 
 test('every code in every SDK list has an ErrorCodes constant, and no list repeats a code', () => {

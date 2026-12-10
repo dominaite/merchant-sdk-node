@@ -156,6 +156,9 @@ export const ErrorCodes = Object.freeze({
   WEBHOOK_LIMIT_REACHED: 'WEBHOOK_LIMIT_REACHED',
   WEBHOOK_ALREADY_REGISTERED: 'WEBHOOK_ALREADY_REGISTERED',
   WEBHOOK_URL_REJECTED: 'WEBHOOK_URL_REJECTED',
+
+  /** 400: the Dominaite-Version header named a version the API does not know. Nothing ran. */
+  UNSUPPORTED_API_VERSION: 'UNSUPPORTED_API_VERSION',
 } as const)
 
 /**
@@ -249,6 +252,17 @@ export const AUTHORIZATION_ERROR_CODES = ['INSUFFICIENT_SCOPE'] as const
 
 /** One of the authorization codes this SDK knows about. */
 export type AuthorizationErrorCode = (typeof AUTHORIZATION_ERROR_CODES)[number]
+
+/**
+ * The codes of the contract's versioning group: 400 UNSUPPORTED_API_VERSION, the
+ * Dominaite-Version header named a version the API does not know. Nothing ran. It arrives as
+ * an {@link ApiError}; `result.error.params` carries `requested` and `supported`. Not retryable. This
+ * SDK does not send the header, so you only see it if a proxy or a fork adds one.
+ */
+export const VERSIONING_ERROR_CODES = ['UNSUPPORTED_API_VERSION'] as const
+
+/** One of the versioning codes this SDK knows about. */
+export type VersioningErrorCode = (typeof VERSIONING_ERROR_CODES)[number]
 
 /**
  * The gateway understood the request but refused to open a checkout session.
