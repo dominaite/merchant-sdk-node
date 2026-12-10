@@ -23,6 +23,7 @@ export {
   SUBSCRIPTION_REFUSAL_ERROR_CODES,
   TransportError,
   VALIDATION_ERROR_CODES,
+  VERSIONING_ERROR_CODES,
   WEBHOOK_ERROR_CODES,
 } from './errors.js'
 export type {
@@ -37,6 +38,7 @@ export type {
   SessionRefusalErrorCode,
   StorefrontErrorCode,
   ValidationErrorCode,
+  VersioningErrorCode,
   WebhookErrorCode,
 } from './errors.js'
 export { orderIdempotencyKey } from './idempotency.js'
