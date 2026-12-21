@@ -35,6 +35,14 @@ test('a payment event carries pspReference when set, and parses with it null or 
   assert.equal(absent.data.pspReference, undefined)
 })
 
+test('a payment event of a terminal sale carries terminalPayment, and parses without it', () => {
+  const terminalPayment = '{"id":"3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b","reference":"receipt-1042","terminalReference":"TP0123456789ABCDEF"}'
+  const withObject = SAVED_CARD_EVENT.replace('"storedPaymentMethod":', `"terminalPayment":${terminalPayment},"storedPaymentMethod":`)
+  const event = parseWebhookEvent(withObject)
+  assert.deepEqual(event.data.terminalPayment, JSON.parse(terminalPayment))
+  assert.equal(parseWebhookEvent(SAVED_CARD_EVENT).data.terminalPayment, undefined)
+})
+
 test('a payment event carries the stored card, the same shape as on the status read', () => {
   const event = parseWebhookEvent(SAVED_CARD_EVENT)
   assert.equal(event.type, 'payment.succeeded')

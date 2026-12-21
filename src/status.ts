@@ -29,6 +29,8 @@ export function isPaid(status: TransactionStatus | string): boolean {
  * pending, processing, requires_capture and disputed are not terminal, and neither is a
  * status this SDK does not recognise: a value the API adds later must keep you polling,
  * never silently close an order that is still live.
+ *
+ * For a terminal payment (register payment) use TERMINAL_PAYMENT_FINAL_STATUSES instead.
  */
 export function isTerminal(status: TransactionStatus | string): boolean {
   return TERMINAL_STATUSES.has(status)
