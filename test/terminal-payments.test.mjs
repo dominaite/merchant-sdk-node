@@ -258,6 +258,7 @@ test('waitForTerminalPayment loops the long poll until the status is final', asy
 
   assert.equal(payment.status, 'approved')
   assert.equal(payment.transaction.id, 'txn-1')
+  assert.equal(payment.transaction.status, 'succeeded')
   assert.equal(calls.length, 4)
   for (const { url } of calls) {
     assert.equal(url, `${BASE_URL}${PATH}/${PAYMENT_ID}?waitSeconds=${CONTRACT.maxWaitSeconds}`)
