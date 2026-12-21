@@ -592,9 +592,10 @@ export interface CreateTerminalPaymentParams {
   /** Your own reference for the sale, at most 64 characters. Echoed on reads and webhooks. */
   reference?: string
   /**
-   * Required. Derive it from YOUR sale (the receipt or basket id), never per attempt: the same
-   * key with the same body answers the same payment and never starts a second one. A new key
-   * always starts a new payment.
+   * Required. Derive it from YOUR sale (the receipt or basket id) and its attempt number, never
+   * at random per call. A retry of the same attempt (network error, 5xx) sends the same key. A
+   * new attempt uses the next number. The same key with the same body answers the same payment
+   * and never starts a second one. A new key always starts a new payment.
    */
   idempotencyKey: string
   /** Anything else the API accepts. */

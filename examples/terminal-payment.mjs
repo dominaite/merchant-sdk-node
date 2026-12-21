@@ -29,7 +29,8 @@ try {
     amount,
     currency,
     reference: receipt,
-    idempotencyKey: orderIdempotencyKey({ scope: 'terminal', orderId: receipt, amountMinor: amount, currency }),
+    // The order id carries the attempt: -a1 is attempt 1 of this sale, a new attempt is -a2.
+    idempotencyKey: orderIdempotencyKey({ scope: 'terminal', orderId: `${receipt}-a1`, amountMinor: amount, currency }),
   })
   console.log('started:', payment.id, payment.status)
 
