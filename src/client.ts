@@ -1531,8 +1531,10 @@ function isFinalTerminalPaymentStatus(status: string): boolean {
 
 /** Passes the payment through as sent: absent fields stay absent, unknown fields and statuses survive. */
 function toTerminalPayment(data: Record<string, unknown>): TerminalPayment {
+  const { cancelReason, ...rest } = data
   return {
-    ...data,
+    ...rest,
+    ...(typeof cancelReason === 'string' ? { cancelReason } : {}),
     id: String(data['id']),
     status: stringOr(data['status'], ''),
     tid: stringOr(data['tid'], ''),

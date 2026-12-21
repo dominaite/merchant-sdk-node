@@ -429,3 +429,37 @@ test('an answer without a status is an ApiError, not a payment with an empty sta
     assert.ok((await rejects(() => client.waitForTerminalPayment(PAYMENT_ID))) instanceof ApiError)
   }
 })
+
+test('a cancelled payment exposes cancelReason on a read and on a same-key replay, and one without it has none', async () => {
+  const cancelled = { ...PENDING, status: 'cancelled', cancelReason: 'TERMINAL_PAYMENT_DEVICE_OFFLINE' }
+  const { fetchImpl } = scripted([ok(cancelled, 201), ok(cancelled, 200), ok(cancelled, 200), ok(PENDING, 200)])
+  const client = makeClient(fetchImpl)
+
+  const created = await client.createTerminalPayment(CREATE_PARAMS)
+  const replay = await client.createTerminalPayment(CREATE_PARAMS)
+  const read = await client.getTerminalPayment(PAYMENT_ID)
+  const pending = await client.getTerminalPayment(PAYMENT_ID)
+
+  assert.equal(created.cancelReason, 'TERMINAL_PAYMENT_DEVICE_OFFLINE')
+  assert.equal(replay.cancelReason, 'TERMINAL_PAYMENT_DEVICE_OFFLINE')
+  assert.equal(read.cancelReason, 'TERMINAL_PAYMENT_DEVICE_OFFLINE')
+  assert.equal(pending.cancelReason, undefined)
+  assert.equal('cancelReason' in pending, false)
+})
+
+test('a cancelReason that is not a string never fails the read and is not passed on', async () => {
+  const { fetchImpl } = scripted([ok({ ...PENDING, status: 'cancelled', cancelReason: 42 })])
+
+  const read = await makeClient(fetchImpl).getTerminalPayment(PAYMENT_ID)
+
+  assert.equal(read.status, 'cancelled')
+  assert.equal(read.cancelReason, undefined)
+})
+
+test('the contract lists cancelReason as an optional string and the two retry-with-new-key outcomes', () => {
+  const field = CONTRACT.responseFields.find((f) => f.path === 'cancelReason')
+  assert.equal(field.type, 'string')
+  assert.equal(field.required, false)
+  const retry = CONTRACT.outcomes.filter((o) => o.retryWithNewKey === true).map((o) => o.code).sort()
+  assert.deepEqual(retry, ['IDENTITY_UNAVAILABLE', 'TERMINAL_PAYMENT_DEVICE_OFFLINE'])
+})

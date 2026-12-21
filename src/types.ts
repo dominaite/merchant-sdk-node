@@ -668,6 +668,13 @@ export interface TerminalPayment {
   claimedAt?: string
   /** ISO 8601 UTC, when the payment reached its current final status. */
   completedAt?: string
+  /**
+   * On cancelled only: the code the create answered, for example TERMINAL_PAYMENT_NO_DEVICE,
+   * TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE or IDENTITY_UNAVAILABLE.
+   * Absent when the gateway did not send it. A string, kept as sent: a code this SDK does not know
+   * still arrives. After DEVICE_OFFLINE or IDENTITY_UNAVAILABLE, start again with a new key.
+   */
+  cancelReason?: string
   /** On approved, declined and unknown only. An empty object on an unknown the terminal never reported. */
   result?: TerminalPaymentResult
   /** Reads only: the create and its replay leave it out. Absent until the payment record is linked. */

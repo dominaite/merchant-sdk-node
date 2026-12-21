@@ -980,6 +980,8 @@ When a route refuses the request, the SDK throws `TerminalPaymentError` (an `Api
 | `INVALID_CURRENCY` | 400 | The currency is not an ISO 4217 code we know. |
 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_REUSED` | 400, 422 | The key was missing or too long, or it was first used for another tid, amount, currency or reference. |
 
+A cancelled payment carries `cancelReason`, the code the create answered. After `TERMINAL_PAYMENT_DEVICE_OFFLINE` or `IDENTITY_UNAVAILABLE`, start again with a new `Idempotency-Key`. After `TERMINAL_PAYMENT_NO_DEVICE` or `TERMINAL_PAYMENT_MULTIPLE_DEVICES`, fix the terminal app first.
+
 These codes arrive as other errors. `AuthenticationError` carries the 403 codes
 `TERMINAL_PAYMENTS_NOT_ENABLED` (an Owner or Admin switches terminal payments on in the
 location's settings) and `INSUFFICIENT_SCOPE`. A 503 `SERVICE_UNAVAILABLE` is a `TransportError`

@@ -16,6 +16,7 @@
   `TerminalPaymentError` and the matching `ErrorCodes` entries. The statuses are separate from the
   checkout statuses. Do not use `isPaid()` or `isTerminal()` for a terminal payment (`cancelled`
   is in both lists): use `TERMINAL_PAYMENT_FINAL_STATUSES`.
+- `cancelReason` on a cancelled terminal payment: the code the create answered. Absent when not sent.
 - `data.terminalPayment` on the `payment.succeeded` and `payment.failed` webhook data.
 - A 403 `TERMINAL_PAYMENTS_NOT_ENABLED` is an `AuthenticationError` with a message that says where
   to switch terminal payments on.
