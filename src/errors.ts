@@ -639,9 +639,14 @@ const RETRYABLE_TERMINAL_PAYMENT_ERROR_CODES: ReadonlySet<string> = new Set<Term
  *   with the SAME key once the other request ended, for at most 390 seconds.
  * - TERMINAL_NOT_FOUND (404), TERMINAL_NOT_IN_POS_MODE (409), TERMINAL_PAYMENT_CURRENCY_MISMATCH
  *   (422), INVALID_CURRENCY (400): fix the request. Nothing was created.
- * - TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE
- *   (409) and IDENTITY_UNAVAILABLE (503): the request was created and at once cancelled. The
- *   same key answers that cancelled request. Fix the cause, then use a NEW key.
+ * - TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES (409): the request was created
+ *   and at once cancelled. The same key answers that cancelled request. Fix the terminal app
+ *   (activate one, or leave only one), then use a NEW key.
+ * - TERMINAL_PAYMENT_DEVICE_OFFLINE (409): the app showed no sign of life for 2 minutes (off,
+ *   asleep or no network). The request was cancelled. Use a NEW key: at once if the terminal was
+ *   only asleep and you woke it, otherwise after staff checked that it is on with the app open.
+ * - IDENTITY_UNAVAILABLE (503): the terminal could not be reached on our side. The request was
+ *   cancelled. Try again with a NEW key.
  * - IDEMPOTENCY_KEY_REUSED (422): the key was first used for another tid, amount, currency or
  *   reference. IDEMPOTENCY_KEY_REQUIRED (400): the key was missing or too long.
  * - TERMINAL_PAYMENT_NOT_FOUND (404, read): no request with this id under your account.

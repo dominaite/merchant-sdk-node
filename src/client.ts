@@ -620,7 +620,7 @@ export class DominaiteClient {
    * TERMINAL_NOT_FOUND, TERMINAL_NOT_IN_POS_MODE, TERMINAL_PAYMENT_CURRENCY_MISMATCH,
    * IDEMPOTENCY_KEY_REUSED, and TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES,
    * TERMINAL_PAYMENT_DEVICE_OFFLINE or IDENTITY_UNAVAILABLE, where the request was cancelled
-   * and a retry needs a NEW key. Otherwise AuthenticationError (403 INSUFFICIENT_SCOPE for a
+   * and a retry needs a NEW key (after DEVICE_OFFLINE: at once if the terminal was only asleep). Otherwise AuthenticationError (403 INSUFFICIENT_SCOPE for a
    * key without the scope, 403 TERMINAL_PAYMENTS_NOT_ENABLED), RateLimitError, ApiError, or
    * TransportError (network or 5xx: retry with the same key).
    */

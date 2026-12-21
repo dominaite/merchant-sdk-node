@@ -250,7 +250,7 @@ test('waitForTerminalPayment loops the long poll until the status is final', asy
     ok({
       ...PENDING,
       status: 'approved',
-      transaction: { id: 'txn-1', status: 'approved', linkedAt: '2026-12-01T10:00:09Z' },
+      transaction: { id: 'txn-1', status: 'succeeded', linkedAt: '2026-12-01T10:00:09Z' },
     }),
   ])
 

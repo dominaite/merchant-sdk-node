@@ -638,8 +638,11 @@ export interface TerminalPaymentResult {
 export interface TerminalPaymentTransaction {
   /** The data.transactionId of this sale's payment.* webhooks. */
   id: string
-  /** One of the terminal payment statuses; the payment record's status now. For money, it wins. */
-  status: TerminalPaymentStatus | string
+  /**
+   * The payment record's own status now (pending, processing, succeeded, failed, refunded, ...),
+   * not a terminal payment status. For money, it wins. Never test it for `approved`.
+   */
+  status: TransactionStatus | string
   /** ISO 8601 UTC, when the request was linked to the payment record. */
   linkedAt: string
   [key: string]: unknown
@@ -672,7 +675,8 @@ export interface TerminalPayment {
    * On cancelled only: the code the create answered, for example TERMINAL_PAYMENT_NO_DEVICE,
    * TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE or IDENTITY_UNAVAILABLE.
    * Absent when the gateway did not send it. A string, kept as sent: a code this SDK does not know
-   * still arrives. After DEVICE_OFFLINE or IDENTITY_UNAVAILABLE, start again with a new key.
+   * still arrives. After DEVICE_OFFLINE or IDENTITY_UNAVAILABLE, start again with a new key (DEVICE_OFFLINE: the app
+   * showed no sign of life for 2 minutes; if the terminal was only asleep, wake it and retry at once).
    */
   cancelReason?: string
   /** On approved, declined and unknown only. An empty object on an unknown the terminal never reported. */
