@@ -592,9 +592,12 @@ export interface CreateTerminalPaymentParams {
   /** Your own reference for the sale, at most 64 characters. Echoed on reads and webhooks. */
   reference?: string
   /**
-   * Required. Derive it from YOUR sale (the receipt or basket id), never per attempt: the same
-   * key with the same body answers the same payment and never starts a second one. A new key
-   * always starts a new payment.
+   * Required. Derive it from YOUR sale (the receipt or basket id) and its attempt number, never
+   * at random per call. A retry of the same attempt (network error, 5xx) sends the same key. A
+   * new attempt uses the next number. The exceptions are IDENTITY_UNAVAILABLE (503) and
+   * TERMINAL_PAYMENT_DEVICE_OFFLINE: the request was cancelled, so the next call needs a new
+   * key, the next attempt number. The same key with the same body answers the same payment and never starts a
+   * second one. A new key always starts a new payment.
    */
   idempotencyKey: string
   /** Anything else the API accepts. */
@@ -675,8 +678,9 @@ export interface TerminalPayment {
    * On cancelled only: the code the create answered, for example TERMINAL_PAYMENT_NO_DEVICE,
    * TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE or IDENTITY_UNAVAILABLE.
    * Absent when the gateway did not send it. A string, kept as sent: a code this SDK does not know
-   * still arrives. After DEVICE_OFFLINE or IDENTITY_UNAVAILABLE, start again with a new key (DEVICE_OFFLINE: the app
-   * showed no sign of life for 2 minutes; if the terminal was only asleep, wake it and retry at once).
+   * still arrives. After TERMINAL_PAYMENT_DEVICE_OFFLINE or IDENTITY_UNAVAILABLE, start again with a new key
+   * (TERMINAL_PAYMENT_DEVICE_OFFLINE: the app showed no sign of life for 2 minutes; if the
+   * terminal was only asleep, wake it and retry at once).
    */
   cancelReason?: string
   /** On approved, declined and unknown only. An empty object on an unknown the terminal never reported. */
