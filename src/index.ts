@@ -25,6 +25,7 @@ export {
   TerminalPaymentError,
   TransportError,
   VALIDATION_ERROR_CODES,
+  VERSIONING_ERROR_CODES,
   WEBHOOK_ERROR_CODES,
 } from './errors.js'
 export type {
@@ -40,6 +41,7 @@ export type {
   StorefrontErrorCode,
   TerminalPaymentErrorCode,
   ValidationErrorCode,
+  VersioningErrorCode,
   WebhookErrorCode,
 } from './errors.js'
 export { orderIdempotencyKey } from './idempotency.js'
@@ -59,6 +61,7 @@ export {
   PAYMENT_METHOD_CATEGORIES,
   PLAN_STATUSES,
   REFUND_STATUSES,
+  SKIP_PAYER_FIELDS,
   STORED_PAYMENT_METHOD_RETIRED_REASONS,
   STORED_PAYMENT_METHOD_STATUSES,
   TERMINAL_PAYMENT_FINAL_STATUSES,
@@ -95,6 +98,7 @@ export type {
   DominaiteClientOptions,
   DominaiteWebhookEvent,
   GetTerminalPaymentOptions,
+  SkipPayerField,
   IntegrationContract,
   IntervalUnit,
   ListTransactionsParams,

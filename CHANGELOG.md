@@ -1,9 +1,12 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## Unreleased
 
 ### Added
 
+- The SDK knows the error code `UNSUPPORTED_API_VERSION` (400, not retried), from contract
+  version 2026-10-17. It has an `ErrorCodes` constant and a `VERSIONING_ERROR_CODES` list. The
+  SDK does not send a `Dominaite-Version` header, so you only see this code if you add one.
 - Register payments (terminal payments): `createTerminalPayment()`, `getTerminalPayment()` and
   `waitForTerminalPayment()`. They need a register key with the `terminal-payments` scope.
   `waitForTerminalPayment()` reads with the 25 second long poll until the status is final, and
@@ -16,6 +19,22 @@
 - `data.terminalPayment` on the `payment.succeeded` and `payment.failed` webhook data.
 - A 403 `TERMINAL_PAYMENTS_NOT_ENABLED` is an `AuthenticationError` with a message that says where
   to switch terminal payments on.
+
+## 0.8.0
+
+### Added
+
+- `createCheckoutSession` takes `skipPayerFields`: a list of payer fields the checkout widget
+  must not ask for (`firstName`, `lastName`, `phone`, `address`, `city`, `postalCode`, `state`).
+  The SDK exports the `SkipPayerField` type and the `SKIP_PAYER_FIELDS` list. The SDK does not
+  check the values. The API refuses an unknown one with 400 `INVALID_SELECTION`.
+
+### Changed
+
+- The `saveCard` docs now say what `false` does: it makes a one-off payment and hides the
+  checkout's save-card checkbox. `true` pre-ticks and hides the checkbox, so you assert that the
+  cardholder consented on your page. Leave `saveCard` out to let the checkout show the checkbox.
+  These checkout effects need the gateway release that carries them.
 
 ## 0.7.0
 

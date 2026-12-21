@@ -69,13 +69,26 @@ export interface CreateCheckoutSessionParams {
    */
   locationId?: string
   /**
-   * Ask the gateway to keep the card on file once this payment is approved, so you can
-   * charge it again later with {@link DominaiteClient.chargePaymentMethod}. The stored
-   * method shows up on {@link CheckoutStatus.storedPaymentMethod} after the payment
-   * succeeds; a declined first payment stores nothing. The card details themselves never
-   * reach you: you get an id, a brand and the last four digits.
+   * true asks the checkout to save the payer's card for later charges you initiate, with
+   * {@link DominaiteClient.chargePaymentMethod}. You are asserting that the cardholder
+   * consented on your page: the checkout's own save-card checkbox is pre-ticked and hidden.
+   * false makes a one-off payment and hides that checkbox, so the payer is never offered
+   * card saving. Leave it out for a one-off payment where the checkout shows the checkbox.
+   * Forced on when agreementId is sent. The stored method shows up on
+   * {@link CheckoutStatus.storedPaymentMethod} after the payment succeeds; a declined first
+   * payment stores nothing. The card details themselves never reach you: you get an id, a
+   * brand and the last four digits.
    */
   saveCard?: boolean
+  /**
+   * Payer fields the checkout widget must not ask for, even when you do not send them in
+   * customer. Any of {@link SKIP_PAYER_FIELDS}; any other value is refused with 400
+   * INVALID_SELECTION on skipPayerFields. Email cannot be skipped on a card payment: send
+   * customer.email, or the widget asks for it. Fields you do send are hidden anyway, so
+   * list only the ones you do not have. With all seven listed and customer.email sent, the
+   * widget asks only for the card. Widget only: card fields never ask for these.
+   */
+  skipPayerFields?: ReadonlyArray<SkipPayerField>
   /**
    * Save the payer's card without a payment. The checkout places a small authorization,
    * saves the card and releases the authorization; nobody is charged. Send amount 0 or
@@ -433,6 +446,19 @@ export type ChargeStatus = (typeof CHARGE_STATUSES)[number]
 export const DECLINE_CLASSES = ['hard', 'soft_funds', 'soft_sca_required', 'soft_other'] as const
 
 export type DeclineClass = (typeof DECLINE_CLASSES)[number]
+
+/** The payer fields a checkout session can tell the widget not to ask for. */
+export const SKIP_PAYER_FIELDS = [
+  'firstName',
+  'lastName',
+  'phone',
+  'address',
+  'city',
+  'postalCode',
+  'state',
+] as const
+
+export type SkipPayerField = (typeof SKIP_PAYER_FIELDS)[number]
 
 /**
  * What {@link DominaiteClient.chargePaymentMethod} returns, for a placed charge (HTTP 201)
