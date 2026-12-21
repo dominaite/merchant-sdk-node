@@ -594,8 +594,10 @@ export interface CreateTerminalPaymentParams {
   /**
    * Required. Derive it from YOUR sale (the receipt or basket id) and its attempt number, never
    * at random per call. A retry of the same attempt (network error, 5xx) sends the same key. A
-   * new attempt uses the next number. The same key with the same body answers the same payment
-   * and never starts a second one. A new key always starts a new payment.
+   * new attempt uses the next number. The exceptions are IDENTITY_UNAVAILABLE (503) and
+   * DEVICE_OFFLINE: the request was cancelled, so the next call needs a new key, the next
+   * attempt number. The same key with the same body answers the same payment and never starts a
+   * second one. A new key always starts a new payment.
    */
   idempotencyKey: string
   /** Anything else the API accepts. */
